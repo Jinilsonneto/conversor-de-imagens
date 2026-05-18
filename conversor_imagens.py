@@ -29,20 +29,26 @@ PASTA_SAIDA     = ""          # Ex: "C:/fotos/png"  — deixe vazio para criar a
 FORMATO_ENTRADA = ""          # Ex: "gif"           — deixe vazio para perguntar
 FORMATO_SAIDA   = ""          # Ex: "png"           — deixe vazio para perguntar
 QUALIDADE_JPG   = 90          # Qualidade do JPEG (1–100)
-MANTER_ORIGINAL = True        # Não apaga os arquivos originais
 # ──────────────────────────────────────────────
 
 
 FORMATOS_SUPORTADOS = ["gif", "png", "jpg", "jpeg", "bmp", "webp", "tiff", "ico"]
 
-def perguntar(prompt, opcoes=None):
-    while True:
-        resposta = input(prompt).strip()
-        if not opcoes or resposta.lower() in opcoes:
-            return resposta.lower()
-        print(f"  ⚠️  Opção inválida. Escolha entre: {', '.join(opcoes)}")
 
-def converter_imagem(caminho_entrada: Path, caminho_saida: Path, formato_saida: str):
+def perguntar(prompt, opcoes=None):
+    """Solicita entrada do usuário até receber uma opção válida."""
+    while True:
+        try:
+            resposta = input(prompt).strip().lower()
+            if not opcoes or resposta in opcoes:
+                return resposta
+            print(f"  ⚠️  Opção inválida. Escolha entre: {', '.join(opcoes)}")
+        except (EOFError, KeyboardInterrupt):
+            print("\n\nOperação cancelada pelo usuário.")
+            sys.exit(0)
+
+
+def converter_imagem(caminho_entrada: Path, caminho_saida: Path, formato_saida: str) -> bool:
     """Converte uma única imagem e retorna True se deu certo."""
     try:
         with Image.open(caminho_entrada) as img:
@@ -50,25 +56,53 @@ def converter_imagem(caminho_entrada: Path, caminho_saida: Path, formato_saida: 
             if hasattr(img, "n_frames") and img.n_frames > 1:
                 img.seek(0)
 
-            # PNG e JPG não suportam modo 'P' ou transparência RGBA da mesma forma
+            # Normalizar modo da imagem baseado no formato de saída
             if formato_saida in ("jpg", "jpeg"):
-                if img.mode in ("RGBA", "P", "LA"):
+                # JPEG não suporta transparência, precisa converter para RGB
+                if img.mode in ("RGBA", "LA"):
+                    # Criar fundo branco e compositar a imagem com transparência
                     fundo = Image.new("RGB", img.size, (255, 255, 255))
-                    if img.mode == "P":
-                        img = img.convert("RGBA")
-                    fundo.paste(img, mask=img.split()[-1] if img.mode == "RGBA" else None)
+                    fundo.paste(img, mask=img.split()[-1])
+                    img = fundo
+                elif img.mode == "P":
+                    # Converter palette para RGBA primeiro, depois lidar com transparência
+                    img = img.convert("RGBA")
+                    fundo = Image.new("RGB", img.size, (255, 255, 255))
+                    fundo.paste(img, mask=img.split()[-1])
                     img = fundo
                 elif img.mode != "RGB":
                     img = img.convert("RGB")
-                img.save(caminho_saida, quality=QUALIDADE_JPG, optimize=True)
+                
+                img.save(caminho_saida, quality=QUALIDADE_JPG, optimize=True, progressive=True)
+            
+            elif formato_saida == "png":
+                # PNG suporta transparência, manter modo original ou converter P para RGBA
+                if img.mode == "P":
+                    img = img.convert("RGBA")
+                img.save(caminho_saida, optimize=True)
+            
+            elif formato_saida == "webp":
+                # WebP suporta transparência
+                if img.mode == "P":
+                    img = img.convert("RGBA")
+                img.save(caminho_saida, quality=QUALIDADE_JPG, method=6)
+            
             else:
-                if formato_saida == "png" and img.mode == "P":
+                # Outros formatos (bmp, tiff, ico, gif)
+                if img.mode == "P" and formato_saida not in ("gif",):
                     img = img.convert("RGBA")
                 img.save(caminho_saida)
 
         return True
+    
+    except FileNotFoundError:
+        print(f"    ❌ Erro: Arquivo não encontrado")
+        return False
+    except PermissionError:
+        print(f"    ❌ Erro: Permissão negada")
+        return False
     except Exception as e:
-        print(f"    ❌ Erro: {e}")
+        print(f"    ❌ Erro: {type(e).__name__} - {e}")
         return False
 
 
@@ -78,7 +112,15 @@ def main():
     print("═" * 50 + "\n")
 
     # ── Pasta de entrada
-    pasta_entrada = PASTA_ENTRADA or input("📂 Pasta com as imagens originais: ").strip().strip('"')
+    if PASTA_ENTRADA:
+        pasta_entrada = Path(PASTA_ENTRADA)
+    else:
+        try:
+            pasta_entrada = input("📂 Pasta com as imagens originais: ").strip().strip('"')
+        except (EOFError, KeyboardInterrupt):
+            print("\n\nOperação cancelada pelo usuário.")
+            sys.exit(0)
+    
     pasta_entrada = Path(pasta_entrada)
     if not pasta_entrada.is_dir():
         print(f"❌ Pasta não encontrada: {pasta_entrada}")
@@ -103,8 +145,12 @@ def main():
     if PASTA_SAIDA:
         pasta_saida = Path(PASTA_SAIDA)
     else:
-        resposta = input(f"📁 Pasta de saída [{pasta_saida_padrao}]: ").strip().strip('"')
-        pasta_saida = Path(resposta) if resposta else pasta_saida_padrao
+        try:
+            resposta = input(f"📁 Pasta de saída [{pasta_saida_padrao}]: ").strip().strip('"')
+            pasta_saida = Path(resposta) if resposta else pasta_saida_padrao
+        except (EOFError, KeyboardInterrupt):
+            print("\n\nOperação cancelada pelo usuário.")
+            sys.exit(0)
 
     pasta_saida.mkdir(parents=True, exist_ok=True)
 
